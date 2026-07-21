@@ -48,23 +48,30 @@ class NcloudVserverClient:
         root = ET.fromstring(response.text)
         return [node.text for node in root.findall(".//serverInstanceNo")]
 
-    def terminate_server_instances(self, instance_nos, max_retries=15, delay=10):
+    # 1. 인스턴스 정지 요청 추가
+    def stop_server_instances(self, instance_nos):
+        if not instance_nos:
+            return None
+        params = {f"serverInstanceNoList.{i+1}": no for i, no in enumerate(instance_nos)}
+        return self._request("GET", "/vserver/v2/stopServerInstances", params)
+
+    # 2. 정지 중일 때 발생하는 에러를 캐치하여 동적으로 대기 후 삭제
+    def terminate_server_instances(self, instance_nos, max_retries=20, delay=15):
         if not instance_nos:
             return None
             
         params = {f"serverInstanceNoList.{i+1}": no for i, no in enumerate(instance_nos)}
         
-        # 인스턴스 정지 중 충돌 발생 시 동적 재시도 로직
         for attempt in range(max_retries):
             try:
                 return self._request("GET", "/vserver/v2/terminateServerInstances", params)
             except requests.exceptions.HTTPError as e:
-                # 상태 충돌 (보통 400 에러) 발생 시 대기 후 재시도
+                # 상태 충돌 (정지 중) 발생 시 대기 후 재시도
                 if e.response.status_code == 400 and attempt < max_retries - 1:
-                    print(f"인스턴스 상태 변경 중입니다. {delay}초 후 재시도합니다... ({attempt+1}/{max_retries})")
+                    print(f"서버가 아직 정지 중입니다. {delay}초 후 반납을 재시도합니다... ({attempt+1}/{max_retries})")
                     time.sleep(delay)
                 else:
-                    raise  # 재시도 횟수 초과 또는 다른 종류의 에러 시 예외 발생
+                    raise 
 
 
 def main():
@@ -83,10 +90,15 @@ def main():
         print(f"서버 인스턴스 번호 목록: {instance_nos}")
 
         if instance_nos:
+            # 1. 먼저 서버 정지 요청
+            print("서버 정지 요청을 전송합니다...")
+            client.stop_server_instances(instance_nos)
+            
+            # 2. 삭제(반납) 요청 (정지 완료될 때까지 내부적으로 재시도함)
             client.terminate_server_instances(instance_nos)
             print("모든 인스턴스 반납 요청이 완료되었습니다.")
         else:
-            print("반납할 인스턴스가 없습니다.")
+            print("처리할 인스턴스가 없습니다.")
 
     except requests.exceptions.RequestException as e:
         print(f"API 요청 실패: {e}")
@@ -94,7 +106,6 @@ def main():
             print(f"상세 메시지: {e.response.text}")
     except Exception as e:
         print(f"오류 발생: {e}")
-
 
 if __name__ == "__main__":
     main()
