@@ -131,13 +131,98 @@ class NcloudVserverClient:
                     else:
                         raise
 
+    def getAccessControlGroupList(self):
+        response = self._request("GET", "/vserver/v2/getAccessControlGroupList")
+        root = ET.fromstring(response.text)
+        
+        custom_acg_nos = []
+        for acg in root.findall(".//accessControlGroup"):
+            is_default_node = acg.find("isDefault")
+            acg_no_node = acg.find("accessControlGroupNo")
+            
+            if acg_no_node is not None and acg_no_node.text:
+                # isDefault 태그가 없거나 값이 "false"인 경우 필터링
+                is_default = is_default_node.text.lower() if is_default_node is not None and is_default_node.text else "false"
+                if is_default == "false":
+                    custom_acg_nos.append(acg_no_node.text)
+                    
+        return custom_acg_nos
+    
+    def deleteAccessControlGroup(self, max_retries=20, delay=10):
+        vpc_nos = self.getVpcList()
+        acg_nos = self.getAccessControlGroupList()
 
+        if not acg_nos or not vpc_nos:
+            print("삭제할 커스텀 ACG 또는 대상 VPC가 없습니다.")
+            return
 
+        print(f"삭제 대상 ACG 번호 목록: {acg_nos}")
+        print(f"대상 VPC 번호 목록: {vpc_nos}")
+
+        for acg_no in acg_nos:
+            for vpc_no in vpc_nos:
+                params = {
+                    "accessControlGroupNo": acg_no,
+                    "vpcNo": vpc_no
+                }
+                
+                for attempt in range(max_retries):
+                    try:
+                        self._request("GET", "/vserver/v2/deleteAccessControlGroup", params)
+                        print(f"ACG [{acg_no}] (VPC [{vpc_no}]) 삭제 성공")
+                        break
+                    except requests.exceptions.HTTPError as e:
+                        if e.response is not None and e.response.status_code == 400 and attempt < max_retries - 1:
+                            print(f"ACG [{acg_no}] 연동 해제 대기 중... {delay}초 후 재시도 ({attempt+1}/{max_retries})")
+                            time.sleep(delay)
+                        else:
+                            break
+
+    def getNetworkAclList(self):
+        response = self._request("GET", "/vpc/v2/getNetworkAclList")
+        root = ET.fromstring(response.text)
+        
+        custom_nacl_nos = []
+        for nacl in root.findall(".//networkAcl"):
+            is_default_node = nacl.find("isDefault")
+            nacl_no_node = nacl.find("networkAclNo")
+            
+            if nacl_no_node is not None and nacl_no_node.text:
+                # isDefault 태그가 없거나 값이 "false"인 커스텀 NACL만 추출
+                is_default = is_default_node.text.lower() if is_default_node is not None and is_default_node.text else "false"
+                if is_default == "false":
+                    custom_nacl_nos.append(nacl_no_node.text)
+                    
+        return custom_nacl_nos
+    
+    def deleteNetworkAcl(self, max_retries=20, delay=10):
+        nacl_nos = self.getNetworkAclList()
+
+        if not nacl_nos:
+            print("삭제할 NACL가 없습니다.")
+            return
+
+        print(f"삭제 대상 NACL 목록: {nacl_nos}")
+
+        for nacl_no in nacl_nos:
+            params = {"networkAclNo": nacl_no}
+
+            for attempt in range(max_retries):
+                try:
+                    self._request("GET", "/vpc/v2/deleteNetworkAcl", params)
+                    print(f"NACL [{nacl_no}] 삭제 성공")
+                    break
+                except requests.exceptions.HTTPError as e:
+                    if e.response is not None and e.response.status_code == 400 and attempt < max_retries - 1:
+                        print(f"NACL [{nacl_no}] 연동 해제 대기 중... {delay}초 후 재시도 ({attempt+1}/{max_retries})")
+                        time.sleep(delay)
+                    else:
+                        raise
 
 # 삭제 우선순위 
-# 1. Server(해결)
-# 2. Subnet(해결) / NACL / ACG
-# 3. VPC(해결)
+# 1. Server
+# 2. NACL / ACG / Subnet
+# 3. VPC
 
 def main():
     load_dotenv()
@@ -153,6 +238,7 @@ def main():
         
         instance_nos = client.get_server_instances()
         print(f"서버 인스턴스 목록: {instance_nos}")
+        print("=======================================")
 
         if instance_nos:
             print("서버 정지 요청 중...")
@@ -162,12 +248,23 @@ def main():
         else:
             print("처리할 서버 인스턴스가 없습니다.")
 
+        print("=======================================")
+        print("NACL 정리 중...")
+        client.deleteNetworkAcl()
+
+        print("=======================================")
+        print("ACG 정리 중...")
+        client.deleteAccessControlGroup()
+
+        print("=======================================")
         print("Subnet 정리 중...")
         client.deleteSubnet()
 
+        print("=======================================")
         print("VPC 정리 중...")
         client.deleteVpc()
 
+        print("=======================================")
         print("모든 자원 삭제 완료.")
 
 
