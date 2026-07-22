@@ -73,6 +73,71 @@ class NcloudVserverClient:
                 else:
                     raise 
 
+    def getSubnetList(self):
+        response = self._request("GET", "/vpc/v2/getSubnetList")
+        root = ET.fromstring(response.text)
+        return [node.text for node in root.findall(".//subnetNo")]
+    
+    def deleteSubnet(self, max_retries=20, delay=10):
+        subnet_nos = self.getSubnetList()
+        
+        if not subnet_nos:
+            print("삭제할 Subnet이 없습니다.")
+            return
+
+        print(f"삭제 대상 Subnet 목록: {subnet_nos}")
+
+        for subnet_no in subnet_nos:
+            params = {"subnetNo": subnet_no}
+
+            for attempt in range(max_retries):
+                try:
+                    self._request("GET", "/vpc/v2/deleteSubnet", params)
+                    print(f"Subnet [{subnet_no}] 삭제 성공")
+                    break
+                except requests.exceptions.HTTPError as e:
+                    if e.response is not None and e.response.status_code == 400 and attempt < max_retries - 1:
+                        print(f"Subnet [{subnet_no}] 연동 해제 대기 중... {delay}초 후 재시도 ({attempt+1}/{max_retries})")
+                        time.sleep(delay)
+                    else:
+                        raise
+
+    def getVpcList(self):
+        response = self._request("GET", "/vpc/v2/getVpcList")
+        root = ET.fromstring(response.text)
+        return [node.text for node in root.findall(".//vpcNo")]
+    
+    def deleteVpc(self, max_retries=20, delay=10):
+        vpc_nos = self.getVpcList()
+
+        if not vpc_nos:
+            print("삭제할 VPC가 없습니다.")
+            return
+
+        print(f"삭제 대상 Subnet 목록: {vpc_nos}")
+
+        for vpc_no in vpc_nos:
+            params = {"vpcNo": vpc_no}
+
+            for attempt in range(max_retries):
+                try:
+                    self._request("GET", "/vpc/v2/deleteVpc", params)
+                    print(f"VPC [{vpc_no}] 삭제 성공")
+                    break
+                except requests.exceptions.HTTPError as e:
+                    if e.response is not None and e.response.status_code == 400 and attempt < max_retries - 1:
+                        print(f"VPC [{vpc_no}] 연동 해제 대기 중... {delay}초 후 재시도 ({attempt+1}/{max_retries})")
+                        time.sleep(delay)
+                    else:
+                        raise
+
+
+
+
+# 삭제 우선순위 
+# 1. Server(해결)
+# 2. Subnet(해결) / NACL / ACG
+# 3. VPC(해결)
 
 def main():
     load_dotenv()
@@ -82,23 +147,29 @@ def main():
     
     if not access_key or not secret_key:
         raise ValueError("에러: .env 파일에 ACCESS_KEY 또는 SECRET_KEY가 없습니다.")
-    
+        
     try:
         client = NcloudVserverClient(access_key, secret_key)
         
         instance_nos = client.get_server_instances()
-        print(f"서버 인스턴스 번호 목록: {instance_nos}")
+        print(f"서버 인스턴스 목록: {instance_nos}")
 
         if instance_nos:
-            # 1. 먼저 서버 정지 요청
-            print("서버 정지 요청을 전송합니다...")
+            print("서버 정지 요청 중...")
             client.stop_server_instances(instance_nos)
-            
-            # 2. 삭제(반납) 요청 (정지 완료될 때까지 내부적으로 재시도함)
+            print("서버 반납 처리 중...")
             client.terminate_server_instances(instance_nos)
-            print("모든 인스턴스 반납 요청이 완료되었습니다.")
         else:
-            print("처리할 인스턴스가 없습니다.")
+            print("처리할 서버 인스턴스가 없습니다.")
+
+        print("Subnet 정리 중...")
+        client.deleteSubnet()
+
+        print("VPC 정리 중...")
+        client.deleteVpc()
+
+        print("모든 자원 삭제 완료.")
+
 
     except requests.exceptions.RequestException as e:
         print(f"API 요청 실패: {e}")
